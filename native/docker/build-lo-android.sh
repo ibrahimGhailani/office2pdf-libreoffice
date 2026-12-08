@@ -473,14 +473,14 @@ if [ -n "$READELF_BIN" ]; then
     DYNSEC_FILE="$(mktemp)"
     "$READELF_BIN" --dyn-syms "$LO_SO" > "$DYNSYMS_FILE"
     "$READELF_BIN" -d "$LO_SO" > "$DYNSEC_FILE"
-    for sym in libreofficekit_initialize libreofficekit_hook_2; do
+    for sym in JNI_OnLoad libreofficekit_initialize libreofficekit_hook_2; do
         if ! grep -qw "$sym" "$DYNSYMS_FILE"; then
             rm -f "$DYNSYMS_FILE" "$DYNSEC_FILE"
             echo "FAIL: missing exported symbol $sym in $LO_SO" >&2
             exit 1
         fi
     done
-    echo "ok    exported symbols: libreofficekit_initialize, libreofficekit_hook_2"
+    echo "ok    exported symbols: JNI_OnLoad, libreofficekit_initialize, libreofficekit_hook_2"
 
     if [ "$CRYPTO" = "openssl" ]; then
         if grep -E 'NEEDED.*lib(nss|nspr|sqlite3)' "$DYNSEC_FILE"; then
