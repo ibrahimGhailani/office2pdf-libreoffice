@@ -285,12 +285,6 @@ for rel in "services.rdb" "services/services.rdb"; do
     fi
 done
 
-if [ -d "$INSTDIR/$LIBO_SHARE_RESOURCE_FOLDER" ]; then
-    mkdir -p "$TARGET/program/resource"
-    find "$INSTDIR/$LIBO_SHARE_RESOURCE_FOLDER" -maxdepth 1 -name '*en-US.res' \
-        -exec cp -f {} "$TARGET/program/resource/" \;
-fi
-
 if [ -f "$INSTDIR/$LIBO_URE_MISC_FOLDER/types.rdb" ]; then
     cp -f "$INSTDIR/$LIBO_URE_MISC_FOLDER/types.rdb" "$TARGET/program/udkapi.rdb"
 fi
@@ -364,7 +358,25 @@ fi
 
 if [ -d "$INSTDIR/share/config/soffice.cfg" ]; then
     mkdir -p "$TARGET/share/config/soffice.cfg"
-    cp -R "$INSTDIR/share/config/soffice.cfg/." "$TARGET/share/config/soffice.cfg/"
+    # Mirror android/source/build.gradle.kts copyAssets subset (skip ~1,500 desktop .ui files)
+    (
+        cd "$INSTDIR/share/config/soffice.cfg"
+        find . -type f \( \
+            -path '*/simpress/*.xml' \
+            -o -name 'annotation.ui' \
+            -o -name 'hfmenubutton.ui' \
+            -o -name 'inforeadonlydialog.ui' \
+            -o -name 'pbmenubutton.ui' \
+            -o -name 'scrollbars.ui' \
+            -o -name 'tabbuttons.ui' \
+            -o -name 'tabbuttonsmirrored.ui' \
+            -o -name 'tabviewbar.ui' \
+        \) -print0 | while IFS= read -r -d '' rel; do
+            rel="${rel#./}"
+            mkdir -p "$TARGET/share/config/soffice.cfg/$(dirname "$rel")"
+            cp -f "$rel" "$TARGET/share/config/soffice.cfg/$rel"
+        done
+    )
     : > "$TARGET/share/config/soffice.cfg/empty"
 fi
 
@@ -457,19 +469,28 @@ if [ -z "$READELF_BIN" ]; then
     READELF_BIN="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-readelf 2>/dev/null | head -1 || true)"
 fi
 if [ -n "$READELF_BIN" ]; then
-    DYNSYMS="$("$READELF_BIN" --dyn-syms "$LO_SO")"
+    DYNSYMS_FILE="$(mktemp)"
+    DYNSEC_FILE="$(mktemp)"
+    "$READELF_BIN" --dyn-syms "$LO_SO" > "$DYNSYMS_FILE"
+    "$READELF_BIN" -d "$LO_SO" > "$DYNSEC_FILE"
     for sym in libreofficekit_initialize libreofficekit_hook_2; do
-        echo "$DYNSYMS" | grep -qw "$sym" || { echo "FAIL: missing exported symbol $sym in $LO_SO" >&2; exit 1; }
+        if ! grep -qw "$sym" "$DYNSYMS_FILE"; then
+            rm -f "$DYNSYMS_FILE" "$DYNSEC_FILE"
+            echo "FAIL: missing exported symbol $sym in $LO_SO" >&2
+            exit 1
+        fi
     done
     echo "ok    exported symbols: libreofficekit_initialize, libreofficekit_hook_2"
 
     if [ "$CRYPTO" = "openssl" ]; then
-        if "$READELF_BIN" -d "$LO_SO" | grep -E 'NEEDED.*lib(nss|nspr|sqlite3)'; then
+        if grep -E 'NEEDED.*lib(nss|nspr|sqlite3)' "$DYNSEC_FILE"; then
+            rm -f "$DYNSYMS_FILE" "$DYNSEC_FILE"
             echo "FAIL: unexpected NSS/NSPR/SQLite DT_NEEDED in openssl mode" >&2
             exit 1
         fi
         echo "ok    DT_NEEDED: zero NSS/NSPR/SQLite dependencies"
     fi
+    rm -f "$DYNSYMS_FILE" "$DYNSEC_FILE"
 else
     echo "warn: llvm-readelf not found; skipped dynamic symbol & DT_NEEDED checks" >&2
 fi
