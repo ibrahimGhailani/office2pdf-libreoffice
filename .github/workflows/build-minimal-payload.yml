@@ -164,7 +164,7 @@ jobs:
           fi
 
           mkdir -p /tmp/lo-tarballs /tmp/ccache /tmp/lo-out
-          ccache -M 4G || true
+          ccache -M 6G || true
 
           {
             echo "ANDROID_SDK_ROOT=$SDK_ROOT"
@@ -179,7 +179,8 @@ jobs:
           df -h / /tmp
 
       - name: Restore LibreOffice external tarballs cache
-        uses: actions/cache@v4
+        id: cache-tarballs
+        uses: actions/cache/restore@v4
         with:
           path: /tmp/lo-tarballs
           key: lo-tarballs-${{ inputs.lo_tag }}
@@ -187,7 +188,8 @@ jobs:
             lo-tarballs-
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        id: cache-ccache
+        uses: actions/cache/restore@v4
         with:
           path: /tmp/ccache
           key: lo-ccache-${{ inputs.abi }}-${{ inputs.profile }}-${{ inputs.crypto }}-${{ inputs.lo_tag }}-${{ github.run_id }}
@@ -259,6 +261,21 @@ jobs:
           chmod +x native/docker/build-lo-android.sh native/docker/patch-lo-minimal.py native/docker/filter-icu-data.py
           ./native/docker/build-lo-android.sh "${args[@]}"
           ccache -s || true
+          ls -lh /tmp/lo-src/workdir/UnpackedTarball/icu/source/data/in/icudt*l.dat /tmp/lo-src/workdir/UnpackedTarball/icu/source/lib/libicudata.a 2>/dev/null || true
+
+      - name: Save LibreOffice external tarballs cache (always)
+        if: always() && steps.cache-tarballs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/lo-tarballs
+          key: lo-tarballs-${{ inputs.lo_tag }}
+
+      - name: Save ccache (always)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/ccache
+          key: lo-ccache-${{ inputs.abi }}-${{ inputs.profile }}-${{ inputs.crypto }}-${{ inputs.lo_tag }}-${{ github.run_id }}
 
       - name: Verify payload ELF headers, symbols, and report sizes
         env:

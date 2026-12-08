@@ -159,6 +159,9 @@ def patch_makefile_shared(src: Path, crypto: str, lto: str) -> str:
         "-fuse-ld=lld -Wl,--gc-sections -Wl,--icf=all "
         "-Wl,--pack-dyn-relocs=android "
         "-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 "
+        "-Wl,-u,libreofficekit_initialize -Wl,-u,libreofficekit_hook "
+        "-Wl,-u,libreofficekit_hook_2 "
+        "-Wl,-u,Java_org_libreoffice_android_Bootstrap_redirect_1stdio "
         "-Wl,--strip-all"
     )
     if lto == "on":
@@ -228,13 +231,19 @@ def patch_external_icu_mk(
             f"{path}: already patched with different ICU settings; run against a clean source tree"
         )
 
-    # Target the non-WNT cross-compiling $(MAKE) DATASUBDIR=data line
-    anchor = "\t\t&& $(MAKE) $(if $(CROSS_COMPILING),DATASUBDIR=data) $(if $(verbose),VERBOSE=1) \\"
+    # Target the Unix/Android (non-WNT) branch right after AR="$(AR)" RANLIB="$(RANLIB)"
+    anchor = (
+        '\t\t\tAR="$(AR)" RANLIB="$(RANLIB)" \\\n'
+        '\t\t&& $(MAKE) $(if $(CROSS_COMPILING),DATASUBDIR=data) $(if $(verbose),VERBOSE=1) \\'
+    )
     if anchor not in original:
-        raise AssertionError(f"{path}: expected Unix $(MAKE) DATASUBDIR=data anchor not found")
+        raise AssertionError(f"{path}: expected Unix/Android $(MAKE) DATASUBDIR=data anchor not found")
+    if original.count(anchor) != 1:
+        raise AssertionError(f"{path}: expected exactly 1 Unix/Android anchor, found {original.count(anchor)}")
 
     # Note: no commas inside GNU Make $(if ...) body; shell uses $$ for variables.
     icu_filter_cmd = (
+        '\t\t\tAR="$(AR)" RANLIB="$(RANLIB)" \\\n'
         f"\t\t&& $(if $(CROSS_COMPILING),"
         f"for icudat in data/in/icudt*l.dat; do "
         f'[ -f "$$icudat" ] && '
@@ -249,6 +258,57 @@ def patch_external_icu_mk(
     updated = f"{tag}\n" + original.replace(anchor, icu_filter_cmd, 1)
     write_text(path, updated)
     return "patched"
+
+
+def patch_lo_all_static_libs(src: Path, crypto: str) -> str:
+    """
+    Ensure bin/lo-all-static-libs includes libxmlsec1-openssl.a when built with
+    OpenSSL and emits only existing .a/.o files (preventing Make 'No rule to
+    make target' errors for disabled externals like libxmlsec1-nss.a or coinmp).
+    """
+    path = src / "bin/lo-all-static-libs"
+    tag = f"{MARKER}: lo-all-static-libs crypto={crypto}"
+    original = read_text(path)
+    if tag in original:
+        return "unchanged (already patched)"
+    if MARKER in original:
+        raise AssertionError(
+            f"{path}: already patched with different options; run against a clean source tree"
+        )
+
+    xmlsec_anchor = '    oslibs="$oslibs $WORKDIR/UnpackedTarball/xmlsec/src/nss/.libs/libxmlsec1-nss.a"'
+    if xmlsec_anchor not in original:
+        raise AssertionError(f"{path}: expected xmlsec nss line not found")
+
+    echo_anchor = "echo $INSTDIR/$LIBO_LIB_FOLDER/lib*.a \\"
+    if echo_anchor not in original:
+        raise AssertionError(f"{path}: expected final echo anchor not found")
+
+    if crypto == "openssl":
+        xmlsec_replacement = (
+            '    oslibs="$oslibs $WORKDIR/UnpackedTarball/xmlsec/src/openssl/.libs/libxmlsec1-openssl.a"'
+        )
+    else:
+        xmlsec_replacement = xmlsec_anchor
+
+    updated = original.replace(xmlsec_anchor, f"    {tag}\n{xmlsec_replacement}", 1)
+
+    idx = updated.index(echo_anchor)
+    prefix = updated[:idx]
+    echo_block = updated[idx:].strip()
+    # Replace leading `echo ` with a POSIX loop that only prints existing files
+    # so unexpanded globs and disabled optional archives never break Make prereqs.
+    lib_expr = echo_block[len("echo "):]
+    filtered_block = (
+        "_office2pdf_out=''\n"
+        f"for _f in {lib_expr}; do\n"
+        '    test -f "$_f" && _office2pdf_out="$_office2pdf_out $_f"\n'
+        "done\n"
+        'echo $_office2pdf_out\n'
+    )
+    updated = prefix + filtered_block
+    write_text(path, updated)
+    return f"patched (crypto={crypto}, existing-files filter)"
 
 
 HEADLESS_MSOFFICE_GROUP_DEF = """# office2pdf-minimal: headless_msoffice
@@ -714,6 +774,7 @@ def main() -> int:
         ("ANDROID_AARCH64_GCC.mk", patch_android_aarch64_mk(src)),
         ("configure.ac", patch_configure_ac(src, args.lto)),
         ("Makefile.shared", patch_makefile_shared(src, args.crypto, args.lto)),
+        ("bin/lo-all-static-libs", patch_lo_all_static_libs(src, args.crypto)),
         ("version.map", patch_version_map(src)),
         (
             "ExternalProject_icu.mk",
