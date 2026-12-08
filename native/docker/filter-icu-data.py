@@ -11,6 +11,7 @@ break iterator state machines, and Windows/Office codepage converters.
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -69,6 +70,7 @@ CJK_CNV_PATTERNS = {
             r"^windows-936-",
             r"^windows-950-",
             r"^ibm-950_",
+            r"^ibm-1373_",
             r"^ibm-1386_",
         )
     ),
@@ -84,6 +86,7 @@ CJK_CNV_PATTERNS = {
         re.compile(p)
         for p in (
             r"^ibm-949_",
+            r"^ibm-1363_",
             r"^windows-949-",
         )
     ),
@@ -142,16 +145,14 @@ def should_keep_entry(
 
     if norm.startswith("brkitr/"):
         sub = norm[len("brkitr/") :]
-        if sub.endswith(".brk"):
+        if sub.endswith(".brk") or sub.endswith(".dict"):
+            # brkitr/root.res hard-references the *.dict files (icupkg rejects
+            # removing them unless root.res is rebuilt from source).
             return True
         if sub in ("root.res", "res_index.res"):
             return True
         if matches_locale_res(sub, locale_prefixes):
             return True
-        if keep_cjk_brkitr and sub in ("cjdict.dict", "thaidict.dict"):
-            return True
-        # Explicitly drop khmerdict.dict, burmesedict.dict, laodict.dict,
-        # non-selected locale brkitr/*.res, and (unless requested) cjdict/thaidict.
         return False
 
     if norm.startswith("coll/"):
@@ -219,21 +220,81 @@ def run_icupkg_list(icupkg: str, dat_path: str) -> List[str]:
     return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
 
 
-def run_icupkg_remove(icupkg: str, dat_path: str, remove_list: List[str]) -> None:
-    with tempfile.NamedTemporaryFile(
-        mode="w", prefix="icu-remove-", suffix=".txt", delete=False, encoding="utf-8"
-    ) as tmp:
-        tmp_path = tmp.name
-        for item in remove_list:
-            tmp.write(item + "\n")
+MISSING_DEP_RE = re.compile(r"depends on missing item (\S+)")
+
+
+def run_icupkg_remove(icupkg: str, dat_path: str, remove_list: List[str]) -> List[str]:
+    """
+    Remove items from `dat_path` via `icupkg -r`.
+
+    If `icupkg` reports dependency violations ("Item X depends on missing item Y"),
+    restore `dat_path` from a backup, pull those transitive dependencies out of
+    `remove_list`, and retry automatically so the archive stays 100% consistent.
+    Returns the final list of items actually removed.
+    """
+    current_remove = list(remove_list)
+    backup_fd, backup_path = tempfile.mkstemp(prefix="icu-dat-bak-", suffix=".dat")
+    os.close(backup_fd)
+    shutil.copy2(dat_path, backup_path)
+
     try:
-        subprocess.run(
-            [icupkg, "-r", tmp_path, dat_path],
-            check=True,
-        )
+        for attempt in range(1, 6):
+            if not current_remove:
+                return []
+            with tempfile.NamedTemporaryFile(
+                mode="w", prefix="icu-remove-", suffix=".txt", delete=False, encoding="utf-8"
+            ) as tmp:
+                tmp_path = tmp.name
+                for item in current_remove:
+                    tmp.write(item + "\n")
+            try:
+                proc = subprocess.run(
+                    [icupkg, "-r", tmp_path, dat_path],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+            finally:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+            if proc.returncode == 0:
+                return current_remove
+
+            combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            missing = set(MISSING_DEP_RE.findall(combined))
+            if not missing:
+                sys.stderr.write(combined)
+                raise subprocess.CalledProcessError(
+                    proc.returncode, [icupkg, "-r", tmp_path, dat_path], proc.stdout, proc.stderr
+                )
+
+            missing_norm = {ICU_PREFIX_RE.sub("", m) for m in missing}
+            next_remove = [
+                item
+                for item in current_remove
+                if item not in missing and ICU_PREFIX_RE.sub("", item) not in missing_norm
+            ]
+            if len(next_remove) == len(current_remove):
+                sys.stderr.write(combined)
+                raise subprocess.CalledProcessError(
+                    proc.returncode, [icupkg, "-r", tmp_path, dat_path], proc.stdout, proc.stderr
+                )
+
+            print(
+                f"[filter-icu-data] attempt {attempt}: retaining {len(current_remove) - len(next_remove)} "
+                f"transitive ICU deps: {sorted(missing_norm)}",
+                flush=True,
+            )
+            shutil.copy2(backup_path, dat_path)
+            current_remove = next_remove
+
+        raise RuntimeError("Exceeded max icupkg dependency-closure retries")
     finally:
         try:
-            os.unlink(tmp_path)
+            os.unlink(backup_path)
         except OSError:
             pass
 
@@ -291,17 +352,20 @@ def main() -> int:
     entries = run_icupkg_list(args.icupkg, args.dat)
     keep, remove = partition_entries(entries, locale_prefixes, args.keep_cjk_brkitr)
 
+    actually_removed: List[str] = []
     if remove:
-        run_icupkg_remove(args.icupkg, args.dat, remove)
+        actually_removed = run_icupkg_remove(args.icupkg, args.dat, remove)
+    final_keep = len(entries) - len(actually_removed)
 
     after_bytes = os.path.getsize(args.dat)
     before_mb = before_bytes / (1024 * 1024)
     after_mb = after_bytes / (1024 * 1024)
     saved_mb = (before_bytes - after_bytes) / (1024 * 1024)
     print(
-        f"[filter-icu-data] items: {len(entries)} -> {len(keep)} "
-        f"(removed {len(remove)}); size: {before_mb:.2f} MiB -> {after_mb:.2f} MiB "
-        f"(saved {saved_mb:.2f} MiB)"
+        f"[filter-icu-data] items: {len(entries)} -> {final_keep} "
+        f"(removed {len(actually_removed)}); size: {before_mb:.2f} MiB -> {after_mb:.2f} MiB "
+        f"(saved {saved_mb:.2f} MiB)",
+        flush=True,
     )
     return 0
 
