@@ -1,0 +1,67 @@
+# syntax=docker/dockerfile:1.6
+#
+# Copyright 2026 office2pdf contributors
+# Licensed under the Apache License, Version 2.0.
+#
+# Reproducible minimal headless LibreOfficeKit for Android cross-build.
+#
+# Produces liblo-native-code.so (arm64-v8a, 16 KB ELF aligned) + minimal
+# runtime assets targeting a 35-45 MB total APK. It is NOT used by normal
+# Gradle builds: the payload is built on an x86_64 Linux VM or GitHub Actions
+# runner, installed into jniLibs/assets, and never committed.
+#
+#   docker build --platform=linux/amd64 -f native/docker/Dockerfile.lo-android \
+#                -t office2pdf/lo-android:26.2 .
+#   docker run --rm --platform=linux/amd64 \
+#              -v "$PWD/native/build:/out" \
+#              -v "$PWD/.lo-src:/src" \
+#              office2pdf/lo-android:26.2 \
+#              --profile phase2 --crypto openssl --lto on
+#
+# Expect ~35-50 GB peak disk and ~30-90 min on a 16-32 vCPU x86_64 Linux host.
+
+FROM --platform=linux/amd64 ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    ANDROID_SDK_ROOT=/opt/android-sdk \
+    ANDROID_NDK_VERSION=27.0.12077973 \
+    JDK_VERSION=17
+
+# Lean host build dependencies for LibreOffice 26.2 cross-compilation (no X11/GTK/Poppler/LO GUI deps).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        autoconf automake autopoint bison build-essential ca-certificates \
+        ccache curl flex gawk gettext git gperf libarchive-zip-perl \
+        libbz2-dev libdeflate-tools libexpat1-dev libfontconfig-dev \
+        libfreetype-dev libtool libxml2-dev libxml2-utils libxslt1-dev \
+        lld meson nasm ninja-build openjdk-17-jdk-headless patch perl \
+        pkg-config python3 python3-dev python3-lxml python3-setuptools \
+        rsync tar unzip wget xsltproc xz-utils zip zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Android SDK command-line tools + NDK r27 (x86_64 host toolchain, 16 KB ELF gate).
+RUN mkdir -p "${ANDROID_SDK_ROOT}/cmdline-tools" \
+    && wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O /tmp/tools.zip \
+    && unzip -q /tmp/tools.zip -d "${ANDROID_SDK_ROOT}/cmdline-tools" \
+    && mv "${ANDROID_SDK_ROOT}/cmdline-tools/cmdline-tools" "${ANDROID_SDK_ROOT}/cmdline-tools/latest" \
+    && rm /tmp/tools.zip \
+    && yes | "${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null \
+    && "${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+        "ndk;${ANDROID_NDK_VERSION}" "platforms;android-35" "build-tools;35.0.0" \
+    && rm -rf "${ANDROID_SDK_ROOT}/.temp"
+
+ENV ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/${ANDROID_NDK_VERSION} \
+    NDK_HOME=${ANDROID_SDK_ROOT}/ndk/${ANDROID_NDK_VERSION} \
+    JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+
+ENV PATH=${JAVA_HOME}/bin:${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin:${PATH} \
+    CCACHE_DIR=/ccache
+
+WORKDIR /src
+COPY build-lo-android.sh filter-icu-data.py patch-lo-minimal.py /usr/local/bin/
+RUN chmod +x /usr/local/bin/build-lo-android.sh \
+             /usr/local/bin/filter-icu-data.py \
+             /usr/local/bin/patch-lo-minimal.py
+
+VOLUME ["/src", "/ccache", "/out"]
+ENTRYPOINT ["/usr/local/bin/build-lo-android.sh"]

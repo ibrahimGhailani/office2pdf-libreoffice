@@ -1,0 +1,445 @@
+name: Build Minimal LibreOfficeKit Payload
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Minimal build profile
+        type: choice
+        options:
+          - phase2
+          - phase1
+        default: phase2
+      crypto:
+        description: TLS / OOXML crypto backend
+        type: choice
+        options:
+          - openssl
+          - nss
+        default: openssl
+      lto:
+        description: Enable ThinLTO (only recommended on >=32 GB RAM runners)
+        type: boolean
+        default: false
+      abi:
+        description: Target Android ABI
+        type: choice
+        options:
+          - arm64-v8a
+          - x86_64
+        default: arm64-v8a
+      lo_tag:
+        description: LibreOffice git tag or branch
+        type: string
+        default: libreoffice-26.2.7.3
+      locales:
+        description: Space-separated LibreOffice locale list
+        type: string
+        default: "en de fr es pt it ru ar tr zh ja ko"
+      keep_cjk_brkitr:
+        description: Keep ICU CJK break-iterator data
+        type: boolean
+        default: false
+      runner:
+        description: GitHub Actions runner label
+        type: string
+        default: ubuntu-24.04
+
+jobs:
+  build-minimal-payload:
+    name: Build (${{ inputs.abi }} / ${{ inputs.profile }} / ${{ inputs.crypto }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Reclaim disk space on runner
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/lib/android/sdk/ndk/* \
+            /usr/local/lib/android/sdk/system-images/* || true
+          if command -v docker >/dev/null 2>&1; then
+            sudo docker system prune -af || true
+          fi
+          sudo apt-get clean || true
+          df -h / /tmp
+
+      - name: Install host build dependencies and Android NDK 27.0.12077973
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf \
+            automake \
+            autopoint \
+            bison \
+            build-essential \
+            ccache \
+            curl \
+            flex \
+            gawk \
+            gettext \
+            git \
+            gperf \
+            libarchive-zip-perl \
+            libbz2-dev \
+            libcap-dev \
+            libcups2-dev \
+            libdeflate-tools \
+            libexpat1-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libharfbuzz-dev \
+            libjpeg-turbo8-dev \
+            liblcms2-dev \
+            libpng-dev \
+            libssl-dev \
+            libtool \
+            libxml2-dev \
+            libxml2-utils \
+            libxslt1-dev \
+            libzstd-dev \
+            lld \
+            make \
+            meson \
+            nasm \
+            ninja-build \
+            openjdk-17-jdk-headless \
+            patch \
+            perl \
+            pkg-config \
+            python3 \
+            python3-dev \
+            python3-lxml \
+            python3-setuptools \
+            rsync \
+            unzip \
+            wget \
+            xsltproc \
+            xz-utils \
+            zip \
+            zlib1g-dev
+          sudo rm -rf /var/lib/apt/lists/*
+
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          sudo mkdir -p "$SDK_ROOT"
+          sudo chown -R "$(id -u):$(id -g)" "$SDK_ROOT"
+
+          SDKMANAGER=""
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
+          fi
+
+          if [ -z "$SDKMANAGER" ]; then
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+            wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O /tmp/cmdline-tools.zip
+            unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-unpack
+            rm -rf "$SDK_ROOT/cmdline-tools/latest"
+            mv /tmp/cmdline-unpack/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
+            rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-unpack
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "ndk;27.0.12077973" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+          rm -rf "$SDK_ROOT/.temp"
+
+          NDK_PATH="$SDK_ROOT/ndk/27.0.12077973"
+          JAVA_17_HOME="/usr/lib/jvm/java-17-openjdk-amd64"
+          if [ ! -d "$JAVA_17_HOME" ]; then
+            JAVA_17_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+          fi
+
+          mkdir -p /tmp/lo-tarballs /tmp/ccache /tmp/lo-out
+          ccache -M 4G || true
+
+          {
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+            echo "ANDROID_HOME=$SDK_ROOT"
+            echo "ANDROID_NDK_HOME=$NDK_PATH"
+            echo "NDK_HOME=$NDK_PATH"
+            echo "JAVA_HOME=$JAVA_17_HOME"
+            echo "TARFILE_LOCATION=/tmp/lo-tarballs"
+            echo "CCACHE_DIR=/tmp/ccache"
+          } >> "$GITHUB_ENV"
+
+          df -h / /tmp
+
+      - name: Restore LibreOffice external tarballs cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/lo-tarballs
+          key: lo-tarballs-${{ inputs.lo_tag }}
+          restore-keys: |
+            lo-tarballs-
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/ccache
+          key: lo-ccache-${{ inputs.abi }}-${{ inputs.profile }}-${{ inputs.crypto }}-${{ inputs.lo_tag }}-${{ github.run_id }}
+          restore-keys: |
+            lo-ccache-${{ inputs.abi }}-${{ inputs.profile }}-${{ inputs.crypto }}-${{ inputs.lo_tag }}-
+            lo-ccache-${{ inputs.abi }}-${{ inputs.profile }}-${{ inputs.crypto }}-
+            lo-ccache-${{ inputs.abi }}-
+
+      - name: Shallow clone LibreOffice source
+        env:
+          LO_TAG: ${{ inputs.lo_tag }}
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/lo-src
+          if ! git clone --depth 1 --branch "$LO_TAG" https://github.com/LibreOffice/core /tmp/lo-src; then
+            echo "GitHub mirror clone failed; falling back to git.libreoffice.org"
+            rm -rf /tmp/lo-src
+            git clone --depth 1 --branch "$LO_TAG" https://git.libreoffice.org/core /tmp/lo-src
+          fi
+          mkdir -p /tmp/lo-tarballs /tmp/lo-src/external
+          if [ -d /tmp/lo-src/external/tarballs ] && [ ! -L /tmp/lo-src/external/tarballs ]; then
+            rmdir /tmp/lo-src/external/tarballs 2>/dev/null || true
+          fi
+          ln -sfn /tmp/lo-tarballs /tmp/lo-src/external/tarballs
+
+      - name: Build minimal LibreOfficeKit Android payload
+        env:
+          ABI: ${{ inputs.abi }}
+          PROFILE: ${{ inputs.profile }}
+          CRYPTO: ${{ inputs.crypto }}
+          LTO: ${{ inputs.lto }}
+          LOCALES: ${{ inputs.locales }}
+          KEEP_CJK_BRKITR: ${{ inputs.keep_cjk_brkitr }}
+        run: |
+          set -euo pipefail
+          case "$ABI" in
+            arm64-v8a) DISTRO="LibreOfficeAndroidAarch64" ;;
+            x86_64)    DISTRO="LibreOfficeAndroidX86_64" ;;
+            *)
+              echo "Unsupported ABI: $ABI" >&2
+              exit 2
+              ;;
+          esac
+
+          if [ "$LTO" = "true" ]; then
+            LTO_FLAG="on"
+          else
+            LTO_FLAG="off"
+          fi
+
+          TAR_OUT="/tmp/lo-android-minimal-${ABI}-${PROFILE}-${CRYPTO}.tar.xz"
+          echo "TAR_OUT=$TAR_OUT" >> "$GITHUB_ENV"
+
+          args=(
+            --distro "$DISTRO"
+            --abi "$ABI"
+            --src /tmp/lo-src
+            --out /tmp/lo-out
+            --profile "$PROFILE"
+            --crypto "$CRYPTO"
+            --lto "$LTO_FLAG"
+            --locales "$LOCALES"
+            --tar-out "$TAR_OUT"
+          )
+          if [ "$KEEP_CJK_BRKITR" = "true" ]; then
+            args+=(--keep-cjk-brkitr)
+          fi
+
+          chmod +x native/docker/build-lo-android.sh native/docker/patch-lo-minimal.py native/docker/filter-icu-data.py
+          ./native/docker/build-lo-android.sh "${args[@]}"
+          ccache -s || true
+
+      - name: Verify payload ELF headers, symbols, and report sizes
+        env:
+          ABI: ${{ inputs.abi }}
+          PROFILE: ${{ inputs.profile }}
+          CRYPTO: ${{ inputs.crypto }}
+          LTO: ${{ inputs.lto }}
+          LO_TAG: ${{ inputs.lo_tag }}
+        run: |
+          set -euo pipefail
+          LIB_DIR="/tmp/lo-out/$ABI/lib"
+          MAIN_SO="$LIB_DIR/liblo-native-code.so"
+
+          if [ ! -f "$MAIN_SO" ]; then
+            echo "Missing built library: $MAIN_SO" >&2
+            exit 1
+          fi
+          if [ ! -f "$TAR_OUT" ]; then
+            echo "Missing output archive: $TAR_OUT" >&2
+            exit 1
+          fi
+
+          python3 - "$LIB_DIR" "$ABI" <<'PY'
+          import os, struct, sys
+
+          lib_dir, abi = sys.argv[1], sys.argv[2]
+          expected = {"arm64-v8a": 0xB7, "x86_64": 0x3E}.get(abi)
+
+          def inspect_elf(path):
+              with open(path, "rb") as f:
+                  ident = f.read(20)
+                  if len(ident) < 20 or ident[:4] != b"\x7fELF":
+                      raise SystemExit(f"{path} is not an ELF file")
+                  is64 = ident[4] == 2
+                  endian = "<" if ident[5] == 1 else ">"
+                  machine, = struct.unpack_from(endian + "H", ident, 18)
+                  f.seek(0)
+                  ehdr = f.read(64 if is64 else 52)
+                  if is64:
+                      phoff, = struct.unpack_from(endian + "Q", ehdr, 0x20)
+                      phentsize, phnum = struct.unpack_from(endian + "HH", ehdr, 0x36)
+                  else:
+                      phoff, = struct.unpack_from(endian + "I", ehdr, 0x1C)
+                      phentsize, phnum = struct.unpack_from(endian + "HH", ehdr, 0x2A)
+                  f.seek(phoff)
+                  ph_table = f.read(phnum * phentsize)
+                  aligns = []
+                  loads = []
+                  dyn_off, dyn_sz = None, None
+                  for i in range(phnum):
+                      e = ph_table[i * phentsize:(i + 1) * phentsize]
+                      p_type, = struct.unpack_from(endian + "I", e, 0)
+                      if is64:
+                          _, p_offset, p_vaddr, _, p_filesz, _, p_align = struct.unpack_from(endian + "IQQQQQQ", e, 4)
+                      else:
+                          p_offset, p_vaddr, _, p_filesz, _, _, p_align = struct.unpack_from(endian + "IIIIIII", e, 4)
+                      if p_type == 1:
+                          aligns.append(p_align)
+                          loads.append((p_vaddr, p_offset, p_filesz))
+                      elif p_type == 2:
+                          dyn_off, dyn_sz = p_offset, p_filesz
+                  needed = []
+                  if dyn_off is not None and dyn_sz:
+                      f.seek(dyn_off)
+                      dyn_bytes = f.read(dyn_sz)
+                      entsize = 16 if is64 else 8
+                      fmt = endian + ("qQ" if is64 else "iI")
+                      strtab_va, strsz = None, None
+                      for off in range(0, len(dyn_bytes) - entsize + 1, entsize):
+                          tag, val = struct.unpack_from(fmt, dyn_bytes, off)
+                          if tag == 0:
+                              break
+                          elif tag == 5:
+                              strtab_va = val
+                          elif tag == 10:
+                              strsz = val
+                      if strtab_va is not None:
+                          for va, fo, fs in loads:
+                              if va <= strtab_va < va + fs:
+                                  f.seek(fo + (strtab_va - va))
+                                  strtab = f.read(strsz if strsz is not None else (fs - (strtab_va - va)))
+                                  for off in range(0, len(dyn_bytes) - entsize + 1, entsize):
+                                      tag, val = struct.unpack_from(fmt, dyn_bytes, off)
+                                      if tag == 0:
+                                          break
+                                      if tag == 1 and val < len(strtab):
+                                          end = strtab.find(b"\x00", val)
+                                          if end == -1:
+                                              end = len(strtab)
+                                          needed.append(os.path.basename(strtab[val:end].decode("utf-8", "replace")))
+                                  break
+                  return machine, aligns, needed
+
+          so_files = sorted(f for f in os.listdir(lib_dir) if f.endswith(".so"))
+          if not so_files:
+              raise SystemExit(f"No .so files in {lib_dir}")
+          for name in so_files:
+              path = os.path.join(lib_dir, name)
+              machine, aligns, needed = inspect_elf(path)
+              if expected and machine != expected:
+                  raise SystemExit(f"{name}: e_machine=0x{machine:x}, expected 0x{expected:x}")
+              if not aligns or min(aligns) < 0x4000:
+                  raise SystemExit(f"{name}: PT_LOAD alignment {aligns} < 0x4000")
+              print(f"ok  {name}: PT_LOAD min=0x{min(aligns):x}, DT_NEEDED={needed}")
+          PY
+
+          LLVM_NM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          LOK_SYMBOLS="$("$LLVM_NM" -D --defined-only "$MAIN_SO" | awk '$3 ~ /^libreofficekit_/ {print $3}' | sort)"
+          echo "Exported libreofficekit_* symbols:"
+          echo "$LOK_SYMBOLS" | sed 's/^/  /'
+          if ! echo "$LOK_SYMBOLS" | grep -q '^libreofficekit_hook'; then
+            echo "ERROR: libreofficekit_hook* symbol not exported from $MAIN_SO" >&2
+            exit 1
+          fi
+
+          MAIN_RAW_BYTES="$(stat -c%s "$MAIN_SO")"
+          MAIN_GZIP_BYTES="$(libdeflate-gzip -12 -c "$MAIN_SO" | wc -c | tr -d ' ')"
+
+          TOTAL_SO_RAW_BYTES=0
+          TOTAL_SO_GZIP_BYTES=0
+          SO_COUNT=0
+          for so in "$LIB_DIR"/*.so; do
+            SO_COUNT=$((SO_COUNT + 1))
+            raw_b="$(stat -c%s "$so")"
+            gz_b="$(libdeflate-gzip -12 -c "$so" | wc -c | tr -d ' ')"
+            TOTAL_SO_RAW_BYTES=$((TOTAL_SO_RAW_BYTES + raw_b))
+            TOTAL_SO_GZIP_BYTES=$((TOTAL_SO_GZIP_BYTES + gz_b))
+          done
+
+          TAR_BYTES="$(stat -c%s "$TAR_OUT")"
+
+          python3 - "$MAIN_RAW_BYTES" "$MAIN_GZIP_BYTES" "$TOTAL_SO_RAW_BYTES" "$TOTAL_SO_GZIP_BYTES" "$SO_COUNT" "$TAR_BYTES" "$ABI" "$PROFILE" "$CRYPTO" "$LTO" "$LO_TAG" "$LOK_SYMBOLS" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import sys
+
+          (
+              main_raw,
+              main_gz,
+              tot_raw,
+              tot_gz,
+              so_count,
+              tar_bytes,
+              abi,
+              profile,
+              crypto,
+              lto,
+              lo_tag,
+              lok_syms,
+          ) = sys.argv[1:]
+
+          main_raw, main_gz = int(main_raw), int(main_gz)
+          tot_raw, tot_gz = int(tot_raw), int(tot_gz)
+          tar_bytes = int(tar_bytes)
+          mib = 1024 * 1024
+          # Baseline non-engine overhead of app-lite-release-repacked.apk
+          # (DEFLATED assets/program+share 0.18 MB + Brotli-11 unpack.pak 1.59 MB
+          #  + libc++_shared/jni bridge 0.42 MB + dex/resources/overhead 0.26 MB).
+          baseline_mb = 2.45
+          proj_apk_mb = (tot_gz / mib) + baseline_mb
+
+          print(f"## Minimal LibreOfficeKit Payload ({abi})")
+          print("")
+          print(f"- **Tag:** `{lo_tag}` | **Profile:** `{profile}` | **Crypto:** `{crypto}` | **LTO:** `{lto}`")
+          print(f"- **Artifact:** `{tar_bytes / mib:.2f} MiB` (`{tar_bytes:,}` bytes)")
+          print("")
+          print("| Metric | Raw | `libdeflate -12` |")
+          print("|---|---:|---:|")
+          print(f"| `liblo-native-code.so` | {main_raw / mib:.2f} MiB ({main_raw:,} B) | {main_gz / mib:.2f} MiB ({main_gz:,} B) |")
+          print(f"| All `.so` ({so_count} file(s)) | {tot_raw / mib:.2f} MiB ({tot_raw:,} B) | {tot_gz / mib:.2f} MiB ({tot_gz:,} B) |")
+          print(f"| Projected `app-lite-release-repacked.apk` | — | ~{proj_apk_mb:.2f} MiB (`.so` + ~{baseline_mb:.1f} MiB APK baseline) |")
+          print("")
+          print("- **16 KB ELF `PT_LOAD` check:** PASSED on all `.so` files")
+          print("- **Exported `libreofficekit_*` symbols:**")
+          for sym in lok_syms.splitlines():
+              if sym.strip():
+                  print(f"  - `{sym.strip()}`")
+          PY
+
+      - name: Upload minimal payload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lo-android-minimal-${{ inputs.abi }}-${{ inputs.profile }}-${{ inputs.crypto }}
+          path: /tmp/lo-android-minimal-${{ inputs.abi }}-${{ inputs.profile }}-${{ inputs.crypto }}.tar.xz
+          retention-days: 14
+          if-no-files-found: error

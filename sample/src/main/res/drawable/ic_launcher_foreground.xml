@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 office2pdf contributors. Licensed under Apache-2.0. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#1F3D3A"
+        android:pathData="M34,26h26l14,14v42a4,4 0,0 1,-4 4h-36a4,4 0,0 1,-4 -4v-52a4,4 0,0 1,4 -4z" />
+    <path
+        android:fillColor="#E9C46A"
+        android:pathData="M60,26l14,14h-14z" />
+    <path
+        android:fillColor="#FFFBF7F2"
+        android:pathData="M42,50h24v3h-24zM42,58h24v3h-24zM42,66h16v3h-16z" />
+</vector>

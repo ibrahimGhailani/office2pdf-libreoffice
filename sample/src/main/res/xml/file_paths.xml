@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 office2pdf contributors. Licensed under Apache-2.0. -->
+<paths>
+    <cache-path name="converted" path="office2pdf/" />
+    <cache-path name="shared" path="shared/" />
+    <files-path name="documents" path="documents/" />
+</paths>

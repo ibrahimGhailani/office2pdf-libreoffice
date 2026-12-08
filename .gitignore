@@ -1,0 +1,36 @@
+# Gradle
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+local.properties
+
+# Kotlin daemon / Gradle session state
+.kotlin/
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.DS_Store
+captures/
+
+# Native build outputs
+office2pdf/.cxx/
+native-mock/.cxx/
+.cxx/
+
+# ---------------------------------------------------------------------------
+# NEVER COMMIT THE LIBREOFFICE PAYLOAD (~200 MB per ABI).
+# Fetch it with native/scripts/fetch-payload.sh + install-payload.sh.
+# ---------------------------------------------------------------------------
+office2pdf/src/main/jniLibs/
+office2pdf/src/main/assets/program/
+office2pdf/src/main/assets/share/
+office2pdf/src/main/assets/unpack/
+native/build/
+native/.cache/
+fixtures/build/fixtures/
+
+# Analyzer reports
+*.hprof

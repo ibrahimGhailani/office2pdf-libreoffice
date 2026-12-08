@@ -1,0 +1,27 @@
+# Office-metric font pack — single source of truth.
+#
+# Required in <payload>/user/fonts. The upstream LibreOffice payload ships all
+# of these families and styles; the AAR no longer duplicates a second pack.
+# Read by FontPack.REQUIRED_FILES (runtime gate), verifyNativePayload (Gradle)
+# and native/scripts/verify-payload.sh (shell). One file so a payload can never
+# pass the build gates and then fail at runtime.
+Carlito-Regular.ttf
+Carlito-Bold.ttf
+Carlito-Italic.ttf
+Carlito-BoldItalic.ttf
+Caladea-Regular.ttf
+Caladea-Bold.ttf
+Caladea-Italic.ttf
+Caladea-BoldItalic.ttf
+LiberationSans-Regular.ttf
+LiberationSans-Bold.ttf
+LiberationSans-Italic.ttf
+LiberationSans-BoldItalic.ttf
+LiberationSerif-Regular.ttf
+LiberationSerif-Bold.ttf
+LiberationSerif-Italic.ttf
+LiberationSerif-BoldItalic.ttf
+LiberationMono-Regular.ttf
+LiberationMono-Bold.ttf
+LiberationMono-Italic.ttf
+LiberationMono-BoldItalic.ttf

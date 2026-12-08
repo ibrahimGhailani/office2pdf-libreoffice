@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 office2pdf contributors. Licensed under Apache-2.0. -->
+<resources>
+    <string name="app_name">office2pdf</string>
+    <string name="pick_document">Pick a document</string>
+    <string name="share_pdf">Share PDF</string>
+</resources>

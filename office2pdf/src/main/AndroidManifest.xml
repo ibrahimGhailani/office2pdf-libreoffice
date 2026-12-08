@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copyright 2026 office2pdf contributors
+  Licensed under the Apache License, Version 2.0.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+
+        <!--
+          The isolated conversion worker runs in its own process so a native crash,
+          OOM or hang inside LibreOfficeKit cannot take the host application down.
+          It is not exported and cannot be started by other apps.
+        -->
+        <service
+            android:name=".isolated.ConversionWorkerService"
+            android:exported="false"
+            android:process=":office2pdf_worker"
+            android:stopWithTask="false" />
+
+    </application>
+
+</manifest>
