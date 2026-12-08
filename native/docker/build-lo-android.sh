@@ -26,7 +26,7 @@ ABI=""
 SRC_DIR="/src"
 OUT_DIR="/out"
 TAR_OUT=""
-PROFILE="phase2"
+PROFILE="phase1"
 CRYPTO="openssl"
 LTO="on"
 LOCALES="en de fr es pt it ru ar tr zh ja ko"
@@ -211,11 +211,14 @@ if [ "$LTO" = "on" ]; then
 fi
 
 if [ "$CRYPTO" = "openssl" ]; then
+    # Use OpenSSL 3 for comphelper::Crypto (OOXML AES/SHA decryption) while
+    # keeping LibreOffice's built-in pure-C rtl_cipher (ARCFOUR/RC4 & Blowfish).
+    # Do NOT pass --enable-cipher-openssl-backend: OpenSSL 3 moves RC4 into the
+    # unloaded legacy provider, breaking legacy .xls BIFF8 and PDF encryption.
     AUTOGEN_ARGS+=(
         --disable-nss
         --enable-openssl
         --with-tls=openssl
-        --enable-cipher-openssl-backend
     )
 fi
 
